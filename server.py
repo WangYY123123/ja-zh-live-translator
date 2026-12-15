@@ -1,7 +1,7 @@
 # 双向对话翻译器 — 后端（生活场景版）
 # 功能：打字翻译（中→日 / 日→中，DeepL 主力 → 本地 Qwen 兜底）+ 历史会话（SQLite，每日自动备份）
-#       + 识别（对方收音与我方按住说话同一条链）：百炼分段（云端主）→ 本地 Whisper large-v3（家里显卡兜底）→ Azure → 百炼流式
-#       2026-12-08 用户定：云端识别为主（准确率优先），本地只作兜底；本地由 Qwen3-ASR-1.7B 换成 Whisper large-v3（faster-whisper，混音/重叠人声更稳）
+#       + 识别（对方收音与我方按住说话同一条链）：百炼分段（云端主）→ 本地 Cohere Transcribe 2（家里显卡兜底）→ Azure → 百炼流式
+#       2026-12-08 用户定：云端识别为主（准确率优先），本地只作兜底；本地由 Qwen3-ASR-1.7B 换成 Whisper large-v3；2026-12-15 实测 Cohere Transcribe 2 快约 2.6 倍、准确率接近，用户定本地全换 Cohere
 #       + Azure 神经网络朗读 /api/tts（ja-JP-NanamiNeural）
 #       + 访问码鉴权 + 多手机房间同步（/ws/room）
 # 术语表已按用户决定停用（glossary.txt 文件保留在磁盘，不再加载）；百炼仅剩识别兜底在用
@@ -124,8 +124,13 @@ PREVIEW_ENABLED = False  # 实时原文预览开关（2026-12-12 用户定：关
 ACCESS_CODE = ENV.get("ACCESS_CODE", "")  # .env 里设置后，所有接口都要带访问码
 GUEST_CODE = ENV.get("GUEST_CODE", "")  # 可选：访客码。房间/历史与主码隔离，每日翻译有上限
 EXTRA_CODES = [c.strip() for c in ENV.get("EXTRA_CODES", "").split(",") if c.strip()]  # 可选：额外访问码（逗号分隔）。每个码派生一个独立房间，无每日上限（家人一人一码用）
-LOCAL_ASR_URL = ENV.get("LOCAL_ASR_URL", "1").strip()  # 本地识别开关（2026-12-08 起不再是 HTTP 服务地址）：非空 = 启用本地 Whisper large-v3 兜底；.env 里设为空 = 不用本地识别
-LOCAL_ASR_MODEL = "large-v3"  # 本地兜底模型（faster-whisper，家里显卡）
+LOCAL_ASR_URL = ENV.get("LOCAL_ASR_URL", "1").strip()  # 本地识别开关（2026-12-08 起不再是 HTTP 服务地址）：非空 = 启用本地 Cohere 兜底；.env 里设为空 = 不用本地识别
+LOCAL_ASR_MODEL = "cohere-transcribe-2.0"  # 本地兜底模型（家里显卡）
+# Cohere Transcribe 2 本地兜底首选（2026-12-15 笔记本实测：比 Whisper 快约 2.6 倍，准确率略逊，兜底速度优先）。
+# 以独立 venv 的 Python 子进程运行（cohere_worker.py），torch/transformers 不进系统 Python。
+# COHERE_PYTHON 指向的解释器不存在时本地兜底不可用、只走云端（台式机未装时即如此，装上即恢复）。
+COHERE_PYTHON = ENV.get("COHERE_PYTHON", r"C:\dev\cohere-asr-test\venv\Scripts\python.exe").strip()
+COHERE_MODEL_DIR = ENV.get("COHERE_MODEL_DIR", r"C:\dev\cohere-asr-test\model").strip()
 LOCAL_ASR_STATE = {"skip_until": 0.0, "fails": 0}  # 本地识别熔断（递增退避，见 _local_asr_trip）：熔断期内新连接不再试本地，直接走云端，免得每次重连都等超时
 HTTP = requests.Session()  # DeepL / TTS 共用连接池，省掉每句重建 TLS 的几百毫秒（本地识别走 requests.post 不共用，防多线程互相干扰）
 DEEPL_STATE = {"off": False, "skip_until": 0.0}  # DeepL 熔断：额度尽/密钥错停用到重启；瞬时失败跳过 60 秒
@@ -1120,61 +1125,71 @@ async def ws_asr(ws: WebSocket):
                 print(f"[ASR] 连接失败 {url}: {e!r}")
         raise RuntimeError(f"识别服务连接失败：{last_err}")
 
-    _FW_MODEL = {"model": None, "failed": False}  # 本地 Whisper large-v3 单例（首次兜底时懒加载，约 3GB 显存）
+    _COHERE = {"proc": None, "failed": False}
+    _cohere_lock = threading.Lock()
 
-    def _load_fw_model():
-        if _FW_MODEL["model"] is not None:
-            return _FW_MODEL["model"]
-        if _FW_MODEL["failed"]:
-            raise RuntimeError("本地 Whisper 模型加载失败过，不再重试")
-        # 显卡锁定（2026-12-08 实测教训）：用户级全局环境变量 CUDA_VISIBLE_DEVICES=1（Ollama 锁 3090 用），
-        # 但 3090 已断电、系统里只剩 3080 Ti；不改这里 ctranslate2 会报 no CUDA-capable device。
-        # 必须在 import faster_whisper / 建模型之前改，且用 os.environ 赋值（cmd 的 set "VAR=0" 写法才没尾空格）。
-        os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        os.environ["CUDA_VISIBLE_DEVICES"] = "0"
-        # CUDA 驱动库（2026-12-08 实测）：pip 装的 nvidia-cublas/cudnn/cuda-runtime 在 site-packages\nvidia\*\bin 下，
-        # ctranslate2 自己 LoadLibrary 找不到它们（报 cublas64_12.dll is not found），只加 os.add_dll_directory 也不够；
-        # 必须先用 ctypes 把这四个 DLL 预加载进进程，ctranslate2 后续才能拿到已加载的模块。
-        try:
-            import ctypes
-            import site
-            for _base in site.getsitepackages():
-                for _pkg in ("nvidia\\cublas\\bin", "nvidia\\cudnn\\bin", "nvidia\\cuda_runtime\\bin", "nvidia\\cuda_nvrtc\\bin"):
-                    _d = os.path.join(_base, _pkg)
-                    if os.path.isdir(_d):
-                        os.add_dll_directory(_d)
-            for _name in ("cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"):
-                ctypes.CDLL(_name)
-        except Exception as e:
-            _FW_MODEL["failed"] = True
-            raise RuntimeError(f"本地 Whisper 驱动库预加载失败：{e}")
-        try:
-            from faster_whisper import WhisperModel
-            m = WhisperModel("large-v3", device="cuda", compute_type="float16")
-        except Exception as e:
-            _FW_MODEL["failed"] = True
-            raise
-        _FW_MODEL["model"] = m
-        print("[ASR] 本地 Whisper large-v3 已加载（cuda/float16）")
-        return m
+    def _cohere_available():
+        return bool(COHERE_PYTHON) and os.path.isfile(COHERE_PYTHON) and os.path.isdir(COHERE_MODEL_DIR)
+
+    def _start_cohere():
+        import subprocess
+        env = dict(os.environ)
+        env["COHERE_MODEL_DIR"] = COHERE_MODEL_DIR
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = "0"
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+        proc = subprocess.Popen(
+            [COHERE_PYTHON, str(BASE / "cohere_worker.py")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        line = proc.stdout.readline()  # 等模型加载完的 ready 行（约 12 秒）
+        if not line or '"ready"' not in line:
+            proc.kill()
+            raise RuntimeError(f"Cohere worker 启动失败：{line!r}")
+        print("[ASR] 本地 Cohere Transcribe 2 已加载（子进程，cuda/fp16）")
+        return proc
+
+    def _cohere_decode(pcm: bytes) -> str:
+        import base64
+        with _cohere_lock:
+            if _COHERE["failed"]:
+                raise RuntimeError("Cohere worker 之前失败过，不再重试")
+            try:
+                if _COHERE["proc"] is None or _COHERE["proc"].poll() is not None:
+                    _COHERE["proc"] = _start_cohere()
+                proc = _COHERE["proc"]
+                req = json.dumps({"pcm_b64": base64.b64encode(pcm).decode(), "lang": lang})
+                proc.stdin.write(req + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("Cohere worker 无响应（进程已退出）")
+                resp = json.loads(line)
+                if "error" in resp:
+                    raise RuntimeError(f"Cohere 识别错误：{resp['error']}")
+                return resp.get("text") or ""
+            except Exception:
+                # worker 出问题就杀掉，下次重新拉起；连续失败由上层熔断控制
+                try:
+                    if _COHERE["proc"] is not None:
+                        _COHERE["proc"].kill()
+                except Exception:
+                    pass
+                _COHERE["proc"] = None
+                raise
 
     async def recognize_segment_local(pcm: bytes) -> str:
-        """本地 Whisper large-v3（家里显卡，faster-whisper 进程内解码）：整段 PCM 直接识别。失败抛异常。"""
+        """本地兜底识别：Cohere Transcribe 2（2026-12-15 用户定全换，Whisper 已退役）。
+        整段 PCM 直接识别。失败抛异常，由上层熔断退避、云端链继续。"""
+        if not _cohere_available():
+            _local_asr_trip()
+            raise RuntimeError("本地 Cohere 未安装（COHERE_PYTHON/COHERE_MODEL_DIR 不存在）")
         pcm = await asyncio.to_thread(_amplify_pcm, pcm)
-
-        def _decode():
-            import numpy as np
-            model = _load_fw_model()
-            audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-            segments, _ = model.transcribe(
-                audio, language="ja" if lang == "ja" else "zh", beam_size=5,
-                vad_filter=False,  # 上游 Silero 已切段，模型内不再二次切
-                condition_on_previous_text=False,  # 各段独立，别让上一段的幻听带进下一段
-            )
-            return "".join(s.text for s in segments)
-
         try:
-            text = await asyncio.to_thread(_decode)
+            text = await asyncio.to_thread(_cohere_decode, pcm)
         except Exception as e:
             _local_asr_trip()
             raise RuntimeError(f"本地识别失败：{e}")
@@ -1182,7 +1197,7 @@ async def ws_asr(ws: WebSocket):
         return _clean_asr_text(text or "")
 
     async def recognize_segment(pcm: bytes, engine: str = "bailian") -> str:
-        """一整段 PCM 包成 WAV 走 HTTP 识别。engine="local" 走家里显卡的 Whisper large-v3，默认百炼 qwen3-asr-flash。失败抛异常。"""
+        """一整段 PCM 包成 WAV 走 HTTP 识别。engine="local" 走家里显卡的 Cohere Transcribe 2，默认百炼 qwen3-asr-flash。失败抛异常。"""
         if engine == "local":
             return await recognize_segment_local(pcm)
         pcm = await asyncio.to_thread(_amplify_pcm, pcm)
@@ -2271,7 +2286,7 @@ async def ws_asr(ws: WebSocket):
         local_tried = False
         bailian_tried = False
         while True:
-            # 2026-12-12 用户定：识别顺序改为 百炼分段 → Azure → 本地 Whisper。
+            # 2026-12-12 用户定：识别顺序改为 百炼分段 → Azure → 本地 Cohere。
             # Azure（云端）比本地快且准，尤其笔记本本地只有 1 倍速；本地只作最后兜底。
             # Azure 兜底满 60 秒且熔断已过会返回 retry_local，绕回来重进主引擎。
             if preview_task is None and not ptt_mode and feed_legacy["on"] and PREVIEW_ENABLED:
@@ -2299,14 +2314,14 @@ async def ws_asr(ws: WebSocket):
                     print("[ASR] 2 秒后自动重连…")
                     await asyncio.sleep(2)
             if kind == "failed" and LOCAL_ASR_URL and not state["stop"] and time.time() >= LOCAL_ASR_STATE["skip_until"]:
-                # Azure 也失败 → 本地 Whisper 最后兜底：只补没识别成功的段，不重放已翻译的
+                # Azure 也失败 → 本地 Cohere 最后兜底：只补没识别成功的段，不重放已翻译的
                 local_tried = True
                 inject_replay() if ptt_mode else inject_failed_audio()
                 if ptt_mode:
-                    print("[ASR] PTT 本地整段识别（Whisper large-v3）")
+                    print("[ASR] PTT 本地整段识别（Cohere Transcribe 2）")
                     kind = await ptt_loop("local")
                 else:
-                    print("[ASR] 本地分段识别模式（Whisper large-v3）")
+                    print("[ASR] 本地分段识别模式（Cohere Transcribe 2）")
                     kind = await segment_loop("local")
             if kind != "retry_local" or state["stop"]:
                 break
@@ -2392,7 +2407,7 @@ if __name__ == "__main__":
 
     print(f"百炼 Key（云端识别主用）：{'已加载（' + str(len(API_KEY)) + ' 个字符）' if API_KEY else '未加载！请检查 .env 里的 DASHSCOPE_API_KEY'}")
     if LOCAL_ASR_URL:
-        print(f"本地识别（Whisper large-v3 兜底，faster-whisper）：首次兜底时加载模型（cuda/float16）")
+        print("本地识别（Cohere Transcribe 2 兜底，独立子进程）：首次兜底时加载模型（cuda/fp16）")
     else:
         print("本地识别：未启用（.env 的 LOCAL_ASR_URL 为空）")
     try:

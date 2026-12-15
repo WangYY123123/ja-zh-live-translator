@@ -13,13 +13,13 @@ Two independent chains run side by side, each backing up the other:
 
 1. **Segmented chain** — Silero VAD cuts speech into sentences in the browser
    stream; each segment goes to cloud ASR in order
-   **Alibaba Bailian `qwen3-asr-flash` → Azure Speech → local Whisper large-v3**
-   (faster-whisper), then text translation via DeepL with fallbacks.
+   **Alibaba Bailian `qwen3-asr-flash` → Azure Speech → local Cohere Transcribe 2**
+   (runs as a subprocess in its own venv; ~4x real-time on a GTX 1660 Ti), then text translation via DeepL with fallbacks.
    Finalized sentences are de-duplicated so engine failover never replays a line.
 2. **Gemini chain** — optional Gemini Live Translate streaming session with
    automatic reconnect (rate-limit and drop recovery) until you stop recording.
 
-两条链并行、互为备份：一条是 VAD 分段后依次走百炼 → Azure → 本地 Whisper
+两条链并行、互为备份：一条是 VAD 分段后依次走百炼 → Azure → 本地 Cohere Transcribe 2
 识别、DeepL 翻译，定版句去重防引擎切换时重复出句；另一条是 Gemini
 Live Translate 流式会话，断线/限速自动重连。
 
@@ -40,9 +40,11 @@ quotas, and extra codes so family members each get their own room.
   - Google Gemini — optional live-translate chain.
     Note: on Gemini's free tier, Google may use your content to improve its
     products. Use a paid key if that matters to you.
-- Optional NVIDIA GPU for the local Whisper fallback
-  (a GTX 1660 Ti runs large-v3 at roughly real-time; without a GPU,
-  disable the local fallback in `.env`)
+- Optional NVIDIA GPU (6 GB VRAM is enough) for the local Cohere fallback:
+  create a venv with `torch` (CUDA build) + `transformers>=5.27`, download
+  `CohereLabs/cohere-transcribe-2.0` from Hugging Face, and point
+  `COHERE_PYTHON` / `COHERE_MODEL_DIR` in `.env` at them.
+  Without it, the server simply runs cloud-only.
 
 ## Quick start / 快速开始
 

@@ -3,8 +3,8 @@ uvicorn
 websockets
 requests
 pydantic
-# Optional, for the local Whisper fallback (needs an NVIDIA GPU for usable speed):
-faster-whisper
+# The local Cohere fallback runs in its own venv (torch + transformers),
+# see README; it is intentionally not part of these requirements.
 # Optional, for Azure Speech backup ASR / TTS:
 azure-cognitiveservices-speech
 onnxruntime
