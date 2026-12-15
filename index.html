@@ -1,0 +1,1243 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f2f2f7">
+<link rel="icon" href="data:,">
+<title>双向翻译</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0;}
+body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f5f7; color: #1c1c1e; display: flex; flex-direction: column; height: 100dvh;}
+header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fff; border-bottom: 1px solid #e0e0e5;}
+header .title { font-weight: 700; font-size: 17px; margin-right: auto;}
+button { border: 1px solid #d1d1d6; background: #fff; border-radius: 10px; padding: 8px 12px; font-size: 15px; cursor: pointer;}
+button:active { background: #ececf0;}
+button.primary { background: #0a6cff; border-color: #0a6cff; color: #fff; font-weight: 600;}
+button:disabled { opacity:.45; cursor: not-allowed;}
+.dir { display: flex; gap: 6px; padding: 8px 12px; background: #fff; border-bottom: 1px solid #e0e0e5;}
+.dir button { flex: 1;}
+.dir button.on { background: #1c1c1e; color: #fff; border-color: #1c1c1e; font-weight: 600;}
+.stream { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;}
+.pair { background: #fff; border-radius: 10px; padding: 6px 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06);}
+.pair .line + .line { margin-top: 3px;}
+.pair .src { font-size: 15px; line-height: 1.35; color: #555; white-space: pre-wrap; word-break: break-word;}
+.pair .dst { font-size: 17px; font-weight: 600; line-height: 1.4; margin-top: 2px; white-space: pre-wrap; word-break: break-word;}
+.pair .row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px;}
+.pair .row button { padding: 4px 10px; font-size: 13px; border-radius: 8px;}
+/* 原链路连续文本框（2026-12-10 改）：去卡片外壳，一句接一句；Gemini 面板仍用上面的卡片样式 */
+#streamLegacy { gap: 2px; padding: 6px 12px;}
+#streamLegacy .pair { background: none; box-shadow: none; border-radius: 0; padding: 2px 0;}
+#streamLegacy .pair .src { line-height: 1.3;}
+#streamLegacy .pair .dst { line-height: 1.35; margin-top: 1px;}
+#streamLegacy .pair .line + .line { margin-top: 2px;}
+#streamLegacy .speak-inline { font-size: 13px; line-height: 1.2; padding: 1px 6px; border-radius: 6px; margin-left: 6px; vertical-align: 2px; background: #fff; border: 1px solid #d1d1d6; color: #555; cursor: pointer;}
+#streamLegacy .speak-inline:active { background: #ececf0;}
+.viewrow { display: flex; gap: 6px; padding: 8px 12px 0; background: #fff;}
+.viewrow button { flex: 1; font-size: 14px; padding: 7px 4px;}
+.viewrow button.on { background: #0a6cff; border-color: #0a6cff; color: #fff; font-weight: 600;}
+.pair .tag { display: inline-block; font-size: 11px; color: #0a6cff; border: 1px solid #b9d4ff; border-radius: 6px; padding: 1px 6px; margin-bottom: 2px;}
+#chainBar { display: none; background: #e8e8ed; color: #555; text-align: center; padding: 6px 12px; font-size: 13px;}
+#chainBar.warn { background: #fff3cd; color: #7a5b00;}
+.live { background: #fff8e1; border: 1px dashed #e0a800; border-radius: 12px; padding: 10px 12px; font-size: 16px; color: #666;}
+.hint { text-align: center; color: #8e8e93; font-size: 14px; padding: 16px 8px;}
+.err { background: #ffe9e9; color: #b00020; border-radius: 10px; padding: 10px 12px; font-size: 14px; white-space: pre-wrap;}
+footer { background: #fff; border-top: 1px solid #e0e0e5; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px;}
+#listenStatus { font-size: 13px; color: #8e8e93; text-align: center; min-height: 16px;}
+.voicerow { display: flex; gap: 8px;}
+.voicerow button { flex: 1; padding: 15px 6px; font-size: 16px; border-radius: 14px; font-weight: 600;}
+#btnMine { background: #e8f1ff; border-color: #b9d4ff; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;}
+#btnMine.rec { background: #ff3b30; border-color: #ff3b30; color: #fff;}
+#btnListen.on { background: #34c759; border-color: #34c759; color: #fff;}
+.inputrow { display: flex; gap: 8px;}
+#text { flex: 1; font-size: 17px; padding: 10px 12px; border: 1px solid #d1d1d6; border-radius: 10px;}
+#panel { position: fixed; inset: 0; background: #f5f5f7; display: none; flex-direction: column; z-index: 10;}
+#panel.open { display: flex;}
+#panel .bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fff; border-bottom: 1px solid #e0e0e5;}
+#sessions { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;}
+.sess { background: #fff; border-radius: 12px; padding: 10px 12px; display: flex; align-items: center; gap: 8px;}
+.sess .meta { flex: 1; min-width: 0;}
+.sess .meta .t { font-size: 14px; color: #555;}
+.sess .meta .p { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+</style>
+</head>
+<body>
+<header>
+<div class="title">双向翻译 <span id="usage" style="font-size:11px;font-weight:400;color:#8e8e93"></span></div>
+<button id="btnCode">访问码</button>
+<button id="btnHistory">历史</button>
+<button id="btnNew">新会话</button>
+</header>
+<div id="offlineBar" style="display:none;background:#ff3b30;color:#fff;text-align:center;padding:8px 12px;font-size:14px">⚠️ 连不上家里的服务器，正在重连…（急用请先开手机翻译 App）</div>
+<div id="viewBar" style="display:none;background:#ff9500;color:#fff;text-align:center;padding:9px 12px;font-size:15px;cursor:pointer">正在看历史，点这里回到当前对话</div>
+<div class="dir">
+<button id="dirZh" class="on">打字：中文 → 日语</button>
+<button id="dirJa">打字：日语 → 中文</button>
+</div>
+<div class="viewrow" id="viewRow">
+<button data-view="legacy" class="on">原链路</button>
+<button data-view="gemini">Gemini</button>
+</div>
+<div id="chainBar"></div>
+<main id="streamLegacy" class="stream"><div class="hint" id="emptyHintLegacy">点下面蓝色按钮说中文，或开绿色按钮听对方说日语。</div></main>
+<main id="streamGemini" class="stream" style="display:none"><div class="hint" id="emptyHintGemini">Gemini 翻译的字幕会出现在这里。收音开始后，两个页面同时出字幕，切页不会打断收音。</div></main>
+<footer>
+<div id="listenStatus"></div>
+<div class="voicerow">
+<button id="btnMine">🎤 按住我说中文</button>
+<button id="btnListen">👂 对方说话：关</button>
+</div>
+<div class="inputrow">
+<input id="text" type="text" placeholder="也可以打字，输入中文…" autocomplete="off">
+<button id="btnSend" class="primary">发送</button>
+</div>
+</footer>
+
+<div id="panel">
+<div class="bar">
+<button id="btnBack">← 返回</button>
+<div style="font-weight:700">历史记录</div>
+<div style="margin-left:auto;color:#999;font-size:11px">v2026.11.25e</div>
+</div>
+<div id="sessions"></div>
+</div>
+
+<script>
+let sessionId = null;
+let direction = "zh2ja";
+let viewing = false;
+
+// ---------- 访问码 + 本机标识（多手机同步用） ----------
+let accCode = localStorage.getItem("acc_code") || "";
+if (!accCode) {
+accCode = (prompt("请输入访问码（和电脑 .env 里的 ACCESS_CODE 一致）") || "").trim();
+if (accCode) localStorage.setItem("acc_code", accCode);
+}
+let clientId = localStorage.getItem("client_id") || "";
+if (!clientId) {
+clientId = "c" + Math.random().toString(36).slice(2, 10);
+localStorage.setItem("client_id", clientId);
+}
+function apiHeaders(extra) {
+const h = { "X-Access-Code": accCode, "X-Client-Id": clientId};
+if (extra) Object.assign(h, extra);
+return h;
+}
+
+const streamLegacy = document.getElementById("streamLegacy");
+const streamGemini = document.getElementById("streamGemini");
+const textInput = document.getElementById("text");
+const emptyHintLegacy = document.getElementById("emptyHintLegacy");
+const emptyHintGemini = document.getElementById("emptyHintGemini");
+const btnMine = document.getElementById("btnMine");
+const btnListen = document.getElementById("btnListen");
+const listenStatus = document.getElementById("listenStatus");
+
+function setStatus(t) { listenStatus.textContent = t || "";}
+// 离线横幅：同步连接断开/系统报离线时显示，连上自动隐藏（星链偶尔抖几秒会闪一下，属正常）
+function setOffline(b) { try { const el = document.getElementById("offlineBar"); if (el) el.style.display = b? "block": "none";} catch (e) {}}
+window.addEventListener("offline", () => setOffline(true));
+
+// ---------- 显示 ----------
+// 最后一句前断一次（一大段一次出时显示用）：找到最后一个完整句的开头，
+// head 为前面所有句子（原样一整块），last 为最后一句（含没标点的尾巴）；
+// 只有一句或没有完整句时不拆。句末标点 。？！…!?；、和 ，是句中逗号不算。
+// Gemini 原文带分词空格（如 "了解です 。"），。 前有空格也照常认。
+function splitLastSentence(text) {
+if (!text) return [text || "", ""];
+const re = /[^。？！…!?]+[。？！…!?]+/g;
+let m, lastStart = -1;
+while ((m = re.exec(text)) !== null) lastStart = m.index;
+if (lastStart <= 0) return [text, ""];
+const head = text.slice(0, lastStart);
+if (!head.replace(/[。？！…!? \t\n]/g, "")) return [text, ""]; // head 里没有句子内容时不拆
+return [head, text.slice(lastStart)];
+}
+
+function addPair(src, dst, dir, lineId, tag, panel) {
+const target = streamFor(panel);
+const hint = hintFor(panel);
+if (hint) hint.style.display = "none";
+const div = document.createElement("div");
+div.className = "pair";
+if (lineId) div.dataset.lineId = lineId;
+if (tag) { const t = document.createElement("span"); t.className = "tag"; t.textContent = tag; div.appendChild(t);}
+// 一大段只在最后一句前断一次：前面所有句子一整块，最后一句另起一行；单句不拆，和原来一样
+const srcHL = splitLastSentence(src || "");
+const dstHL = splitLastSentence(dst || "");
+const groups = [[srcHL[0], dstHL[0]]];
+if (srcHL[1] || dstHL[1]) groups.push([srcHL[1], dstHL[1]]);
+for (let i = 0; i < groups.length; i++) {
+const g = document.createElement("div"); g.className = "line";
+const s = document.createElement("div"); s.className = "src"; s.textContent = groups[i][0]; g.appendChild(s);
+const d = document.createElement("div"); d.className = "dst"; d.textContent = groups[i][1]; g.appendChild(d);
+// 原链路：只在中文行末尾加一个小喇叭（朗读），同一行内、不另起行、不占行高；删除只在历史记录里
+if (panel !== "gemini" && i === groups.length - 1) {
+const b = document.createElement("button"); b.className = "speak-inline"; b.textContent = "🔊"; b.title = "朗读";
+b.onclick = () => speakJa(dir === "zh2ja" ? dst : src);
+d.appendChild(b);
+}
+div.appendChild(g);
+}
+// 原链路只有行内小喇叭（朗读），不带删除按钮（删除只在历史记录里）；Gemini 面板保留原样
+if (panel === "gemini") {
+const row = document.createElement("div"); row.className = "row";
+const bSpeak = document.createElement("button"); bSpeak.textContent = "🔊 朗读";
+bSpeak.onclick = () => speakJa(dir === "zh2ja"? dst: src);
+const bDel = document.createElement("button"); bDel.textContent = "删除";
+bDel.onclick = uiTry(async () => {
+if (lineId) { const r = await fetch("/api/line/" + lineId, { method: "DELETE", headers: apiHeaders()}); if (!r.ok) throw new Error("HTTP " + r.status);}
+div.remove();
+});
+row.appendChild(bSpeak); row.appendChild(bDel);
+div.appendChild(row);
+}
+target.appendChild(div);
+target.scrollTop = target.scrollHeight;
+return div;
+}
+
+function showError(msg) {
+const div = document.createElement("div");
+div.className = "err"; div.textContent = msg;
+const target = streamFor(currentView);
+target.appendChild(div);
+target.scrollTop = target.scrollHeight;
+}
+function micHint() {
+// 非 HTTPS 打开时浏览器根本不给麦克风，提示要说到点子上
+return window.isSecureContext? "请允许这个网站使用麦克风。": "当前不是 HTTPS 打开的，浏览器不给用麦克风——请用 https:// 开头的网址打开这个页面。";
+}
+
+let liveDivLegacy = null, liveDivGemini = null;
+function showLive(text, panel) {
+const key = panel === "gemini" ? "gemini" : (panel === "legacy" ? "legacy" : currentView);
+const target = streamFor(key);
+let div = key === "gemini" ? liveDivGemini : liveDivLegacy;
+if (!div) {
+div = document.createElement("div");
+div.className = "live";
+target.appendChild(div);
+if (key === "gemini") liveDivGemini = div; else liveDivLegacy = div;
+}
+div.textContent = "🎙 " + text;
+target.scrollTop = target.scrollHeight;
+}
+function hideLive(panel) {
+if ((!panel || panel === "legacy") && liveDivLegacy) { liveDivLegacy.remove(); liveDivLegacy = null;}
+if ((!panel || panel === "gemini") && liveDivGemini) { liveDivGemini.remove(); liveDivGemini = null;}
+}
+
+// ---------- 视图切换：原链路 / Gemini（2026-12-10 改） ----------
+// 只切换显示哪个字幕面板，绝不碰收音连接。服务器始终以 dual 模式双链并跑
+// （start 消息里 mode: "dual"），两个面板在收音时都会同时收到各自链路的字幕；
+// 切页只是换个面板看，麦克风、WebSocket、wantListen 一律不动。
+let currentView = localStorage.getItem("subtitle_view") || "legacy";
+if (!["legacy", "gemini"].includes(currentView)) currentView = "legacy";
+try { localStorage.removeItem("chain_mode"); } catch (e) {} // 旧的三档设置已废弃
+function streamFor(panel) { return panel === "gemini" ? streamGemini : streamLegacy; }
+function hintFor(panel) { return panel === "gemini" ? emptyHintGemini : emptyHintLegacy; }
+function setView(v) {
+if (!["legacy", "gemini"].includes(v)) return;
+currentView = v;
+try { localStorage.setItem("subtitle_view", v); } catch (e) {}
+document.querySelectorAll("#viewRow button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+streamLegacy.style.display = v === "legacy" ? "" : "none";
+streamGemini.style.display = v === "gemini" ? "" : "none";
+}
+function setChainBar(text, warn) {
+const el = document.getElementById("chainBar");
+if (!el) return;
+el.textContent = text || "";
+el.style.display = text? "block": "none";
+el.className = warn? "warn": "";
+}
+// 本机产生的 Gemini 字幕行 id（供历史/同步消息按链路分流；别的手机产生的 Gemini 行无法识别，归入原链路）
+let geminiLineIds = new Set();
+function geminiIdsKey(sid) { return "gemini_line_ids:" + (sid || ""); }
+function loadGeminiIds(sid) {
+try { geminiLineIds = new Set(JSON.parse(localStorage.getItem(geminiIdsKey(sid)) || "[]")); } catch (e) { geminiLineIds = new Set(); }
+try {
+for (let i = localStorage.length - 1; i >= 0; i--) {
+const k = localStorage.key(i);
+if (k && k.indexOf("gemini_line_ids:") === 0 && k !== geminiIdsKey(sid)) localStorage.removeItem(k);
+}
+} catch (e) {}
+}
+function saveGeminiIds() { try { localStorage.setItem(geminiIdsKey(sessionId), JSON.stringify([...geminiLineIds])); } catch (e) {} }
+function panelForLine(l) {
+if (!l) return "legacy";
+if (l.direction === "zh2ja") return "legacy"; // 中→日只有原链路
+if (l.id && geminiLineIds.has(l.id)) return "gemini";
+return "legacy";
+}
+async function onGeminiPair(src, dst) {
+if (!src || !dst || viewing) return;
+hideLive("gemini");
+const div = addPair(src, dst, "ja2zh", null, "Gemini", "gemini");
+if (!sessionId) return;
+try {
+const r = await fetch("/api/save", { method: "POST", headers: apiHeaders({ "Content-Type": "application/json"}), body: JSON.stringify({ session_id: sessionId, direction: "ja2zh", source_text: src, translated_text: dst})});
+const d = await r.json().catch(() => ({}));
+if (r.ok && d.line_id && div) { div.dataset.lineId = d.line_id; geminiLineIds.add(d.line_id); saveGeminiIds(); }
+} catch (e) {}
+}
+
+// ---------- 翻译（串行队列，保证顺序） ----------
+let chain = Promise.resolve();
+function enqueue(fn) { chain = chain.then(fn).catch(() => {});}
+
+async function doTranslate(text, dir) {
+let r, data = {};
+try {
+r = await fetch("/api/translate", {
+method: "POST",
+headers: apiHeaders({ "Content-Type": "application/json"}),
+body: JSON.stringify({ text, direction: dir, session_id: sessionId})
+});
+data = await r.json().catch(() => ({})); // 断网时中间设备可能回网页而非 JSON，别让它抛错把整句吞掉
+} catch (e) {
+setOffline(true);
+showError("连不上家里的服务器（断网/断电）：请先用手机上的翻译 App。\n这句没翻译：" + text);
+return null;
+}
+if (!r.ok || !data.translated) { showError((data.error || ("翻译失败（HTTP " + r.status + "）")) + "\n原文：" + text); return null;}
+addPair(text, data.translated, dir, data.line_id);
+return data.translated;
+}
+
+function handleHeard(text, dir) {
+text = (text || "").trim();
+if (!text || viewing) return;
+hideLive();
+enqueue(async () => {
+const translated = await doTranslate(text, dir);
+if (translated && dir === "zh2ja") await speakJa(translated);
+else if (wantListen &&!ttsBusy) startListening(); // 没走朗读收尾（翻译失败等）时也要把收音恢复，不然开关还亮着却已断
+});
+}
+
+// 对方日语：识别断句碎片先攒着，停顿 1.2 秒或攒满 80 字再整段翻译（碎句直翻必烂）
+let jaBuffer = "";
+let jaTimer = null;
+function flushJaBuffer() {
+if (jaTimer) { clearTimeout(jaTimer); jaTimer = null;}
+const t = jaBuffer.trim();
+jaBuffer = "";
+if (!t) return;
+hideLive("legacy");
+enqueue(async () => { await doTranslate(t, "ja2zh");});
+}
+function bufferJaFinal(text) {
+text = (text || "").trim();
+if (!text || viewing) return;
+jaBuffer += text;
+showLive("已识别：" + jaBuffer, "legacy");
+if (jaBuffer.length >= 80) { flushJaBuffer(); return;}
+if (/[。．.？！?!…]$/.test(jaBuffer.trim())) { if (jaTimer) clearTimeout(jaTimer); jaTimer = setTimeout(flushJaBuffer, 500); return;} // 句末标点只等 0.5 秒：省掉大半等待，又留合并窗口防一句话中途停顿被拆成两次无上下文翻译
+if (jaTimer) clearTimeout(jaTimer);
+jaTimer = setTimeout(flushJaBuffer, 800); // 没标点的碎片攒 0.8 秒（原 1.2 秒，提速）
+}
+
+// ---------- 朗读（朗读时暂停收音会话，防回声） ----------
+// 首选后端 Azure 神经网络朗读（/api/tts，自然、不受静音拨片影响）；失败回退浏览器朗读。
+// 两条路都以「播放结束事件」为准收尾，超时仅作兜底，不再靠估算时长抢跑重开麦克风。
+let ttsBusy = false;
+let currentAudio = null;
+let speakSeq = 0; // 朗读代次：新的朗读打断旧的，旧的收尾不许碰状态
+let activeAudioFin = null; // 正在播放的云端音频的收尾回调（打断时手动触发）
+
+// 全局复用的播放器：先在用户手势里用一段程序生成的静音 WAV 把音频通道占住，
+// 之后异步拿到的 TTS 音频复用它播放，iOS 就不会以「手势过期」拦截 play()
+const sharedPlayer = new Audio();
+function silentWavUrl() {
+const n = 1600; // 0.1 秒静音
+const buf = new ArrayBuffer(44 + n * 2);
+const v = new DataView(buf);
+const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));};
+ws(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); ws(8, "WAVEfmt ");
+v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+ws(36, "data"); v.setUint32(40, n * 2, true);
+return URL.createObjectURL(new Blob([buf], { type: "audio/wav"}));
+}
+let audioPrimed = false;
+function primeAudio() {
+if (audioPrimed) return;
+audioPrimed = true;
+try {
+sharedPlayer.src = silentWavUrl();
+const p = sharedPlayer.play();
+if (p) p.catch(() => {});
+} catch (e) {}
+}
+function speakJaBrowser(text) {
+return new Promise(res => {
+try {
+const u = new SpeechSynthesisUtterance(text);
+u.lang = "ja-JP";
+u.rate = 0.95;
+let done = false;
+const fin = () => { if (done) return; done = true; res();};
+u.onend = fin;
+u.onerror = fin;
+setTimeout(() => { if (!done) { try { speechSynthesis.cancel();} catch (e) {} fin();}}, 2500 + text.length * 400);
+speechSynthesis.cancel();
+setTimeout(() => { try { speechSynthesis.speak(u);} catch (e) { fin();}}, 60); // cancel 后立刻 speak 偶发被吞，错开 60ms
+} catch (e) { res();}
+});
+}
+async function speakJa(text) {
+if (!text) return;
+const mySeq = ++speakSeq;
+// 打断正在播的上一段：停云端音频并触发其收尾，再停浏览器朗读，防两个声音重叠
+if (activeAudioFin) {
+const f = activeAudioFin;
+activeAudioFin = null;
+try { sharedPlayer.pause();} catch (e) {}
+f();
+}
+if (window.speechSynthesis) { try { speechSynthesis.cancel();} catch (e) {}}
+ttsBusy = true;
+if (listenWS) suspendListening();
+setStatus("🔊 朗读中，收音暂停…");
+let playFailed = false; // 云端音频被拦截/解码失败时置位，收尾后回退浏览器朗读，不静默
+try {
+const ctrl = new AbortController();
+const to = setTimeout(() => ctrl.abort(), 4000); // Azure 挂了时最多等 4 秒就抛错回退手机朗读，不干等后端 20 多秒超时
+let r;
+try {
+r = await fetch("/api/tts", {
+method: "POST",
+headers: apiHeaders({ "Content-Type": "application/json"}),
+body: JSON.stringify({ text}),
+signal: ctrl.signal,
+});
+} finally { clearTimeout(to);}
+if (!r.ok) throw new Error("tts " + r.status);
+const blob = await r.blob();
+if (mySeq!== speakSeq) return; // 等待期间已被新的朗读打断，旧文本不再出声
+const url = URL.createObjectURL(blob);
+await new Promise(res => {
+const a = sharedPlayer;
+currentAudio = a;
+let done = false;
+const fin = () => {
+if (done) return;
+done = true;
+if (activeAudioFin === fin) activeAudioFin = null;
+URL.revokeObjectURL(url);
+if (currentAudio === a) currentAudio = null;
+res();
+};
+activeAudioFin = fin;
+a.onended = fin;
+a.onerror = () => { playFailed = true; fin();};
+setTimeout(fin, 30000);
+a.src = url;
+a.play().catch(() => { playFailed = true; fin();});
+});
+} catch (e) {
+if (mySeq === speakSeq) await speakJaBrowser(text);
+}
+if (playFailed && mySeq === speakSeq) await speakJaBrowser(text); // 播不出来就回退，别没声音也没提示
+if (mySeq!== speakSeq) return; // 被打断的那次不许清状态、不许恢复收音
+ttsBusy = false;
+if (wantListen) { setStatus("👂 正在听对方说话…"); startListening();}
+else setStatus("");
+}
+
+// ---------- 对方收音：WebSocket 中继百炼流式识别 ----------
+let wantListen = false; // 用户开关意图
+let lastHeardAt = 0; // 页面级最后一次听到识别结果的时间：跨连接重建不归零，静默自动关收音靠它判断
+let listenWS = null; // 当前收音会话的 WebSocket
+let listenClosing = false; // 正在主动关闭（不重连）
+let micStream = null, audioCtx = null, srcNode = null, procNode = null;
+let lastFrameAt = 0; // 收音管线最后一次真正产出音频帧的时间（看门狗判活：管线活着就必须有帧）
+let lastSrvMsgAt = 0; // ASR 连接最后一次收到服务器任何消息的时间（配合判连接假死）
+let lastLoudAt = 0; // 最近一次环境里确实有声音的时间（帧 RMS 够大）：有声却长期没回音 = 连接假死
+let listenStrikes = 0; // 看门狗连续干预计数：先重建节点、再整连重开，帧恢复就清零
+
+function downsample(f32, inRate, outRate) {
+if (inRate === outRate) return f32;
+const ratio = inRate / outRate;
+const len = Math.floor(f32.length / ratio);
+const out = new Float32Array(len);
+for (let i = 0; i < len; i++) {
+// 区间平均（简易低通）：直接隔点抽取会把高频齿音折成噪声，平翘舌容易识别错
+const start = Math.floor(i * ratio);
+const end = Math.min(f32.length, Math.floor((i + 1) * ratio));
+let sum = 0;
+for (let j = start; j < end; j++) sum += f32[j];
+out[i] = sum / (end - start || 1);
+}
+return out;
+}
+function floatTo16(f32) {
+const out = new Int16Array(f32.length);
+for (let i = 0; i < f32.length; i++) {
+const s = Math.max(-1, Math.min(1, f32[i]));
+out[i] = s < 0? s * 0x8000: s * 0x7fff;
+}
+return out;
+}
+
+function teardownAudio() {
+try { if (procNode) procNode.disconnect();} catch (e) {}
+try { if (srcNode) srcNode.disconnect();} catch (e) {}
+try { if (micStream) micStream.getTracks().forEach(t => t.stop());} catch (e) {}
+procNode = srcNode = micStream = null; // audioCtx 全页共用一个、永不关闭：暂停只断节点停麦，恢复时原地 resume，避免非手势环境新建被 iOS 挂起
+}
+
+let drainingSock = null; // 正在等服务器处理完最后一段的旧连接
+function markDraining(sock) {
+drainingSock = sock;
+const clear = () => { if (drainingSock === sock) drainingSock = null;};
+sock.addEventListener("close", clear);
+setTimeout(clear, 35000);
+}
+
+function buildListenNodes(sock) {
+// 建收音节点（onopen 建、看门狗重建共用）：麦克风流 → ScriptProcessor → 降采样发给服务器；顺带给看门狗喂帧计时和响度
+const inRate = audioCtx.sampleRate;
+srcNode = audioCtx.createMediaStreamSource(micStream);
+procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+procNode.onaudioprocess = e => {
+lastFrameAt = Date.now();
+const f32 = e.inputBuffer.getChannelData(0);
+let sum = 0;
+for (let i = 0; i < f32.length; i += 16) sum += f32[i] * f32[i];
+if (Math.sqrt(sum / (f32.length / 16)) > 0.004) lastLoudAt = Date.now(); // 约等于 int16 RMS 130 以上：环境里有人在说话
+if (sock.readyState!== 1) return;
+sock.send(floatTo16(downsample(f32, inRate, 16000)).buffer);
+};
+srcNode.connect(procNode);
+procNode.connect(audioCtx.destination);
+}
+
+function routeListenMessage(m, sock) {
+// 收音连接的消息按链路分流到各自面板：原链路 interim/final → 原链路面板，
+// Gemini interim/pair → Gemini 面板；两个面板在收音时都会同时收到更新。
+if (m.type === "interim") { lastHeardAt = Date.now(); showLive(m.text, "legacy"); }
+else if (m.type === "final") { lastHeardAt = Date.now(); bufferJaFinal(m.text); }
+else if (m.type === "gemini_pair") { lastHeardAt = Date.now(); onGeminiPair(m.src, m.dst); }
+else if (m.type === "gemini_interim") { lastHeardAt = Date.now(); showLive(m.text, "gemini"); }
+else if (m.type === "chain") { setChainBar("⚠️ " + (m.reason || "链路已切换"), true); }
+else if (m.type === "error") showError(m.message || "识别出错");
+else if (m.type === "done") { try { sock.close(); } catch (err) {} }
+}
+
+async function startListening() {
+if (listenWS ||!wantListen || ttsBusy || pttActive) return;
+if (drainingSock && drainingSock.readyState < 2) {
+// 旧连接还在收尾，等它关了再开新的，避免两条会话抢麦
+setTimeout(() => startListening(), 800);
+return;
+}
+if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)();} catch (e) {}}
+if (audioCtx && audioCtx.state !== "running") { try { audioCtx.resume();} catch (e) {}} // 趁点击手势先建好/唤醒（理由同 PTT）
+let sock;
+try {
+micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); // 回声消除保持开（手机优先，2026-11-24 用户定）：曾为电脑同机自放自收关过（.24e/.24f），按用户决定回退——电脑同机播放的声音收不到属预期
+} catch (e) {
+wantListen = false;
+updateListenBtn();
+setStatus("");
+showError("麦克风打不开：" + micHint());
+return;
+}
+if (!wantListen) { teardownAudio(); return;}
+const proto = location.protocol === "https:"? "wss://": "ws://";
+sock = new WebSocket(proto + location.host + "/ws/asr?code=" + encodeURIComponent(accCode));
+listenWS = sock;
+lastFrameAt = Date.now(); // 连接建立阶段也给看门狗一个新鲜起算点（onopen 里等待前会再设一次）
+listenClosing = false;
+sock.binaryType = "arraybuffer";
+sock.onopen = async () => {
+if (!micStream || listenWS !== sock) { try { sock.close();} catch (e) {} return;} // 连接建立前已被朗读/说话暂停或关掉：直接收尾，别拿空麦克风建节点，也别让后端白开一次识别会话
+sock.send(JSON.stringify({ action: "start", lang: "ja", mode: "dual"})); // 页面始终双链并跑；视图切换只改显示，不重建连接
+lastFrameAt = Date.now(); // 起算点必须在 await resume() 之前设：resume 慢时（如 iOS 切回前台）管线还没建、lastFrameAt 又是朗读前的旧值，看门狗会误判「管线建不起来」把正在建立的连接关掉（外部审核指出）
+lastSrvMsgAt = Date.now();
+try {
+if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+if (audioCtx.state !== "running") { try { await audioCtx.resume();} catch (e) {}} // iOS 要在手势链里恢复
+buildListenNodes(sock);
+setStatus("👂 正在听对方说话…");
+} catch (e) {
+showError("录音启动失败：" + e.message);
+}
+};
+sock.onmessage = e => {
+let m;
+try { m = JSON.parse(e.data);} catch (err) { return;}
+lastSrvMsgAt = Date.now();
+routeListenMessage(m, sock);
+};
+sock.onclose = e => {
+if (e && e.code === 4403) { wantListen = false; updateListenBtn(); if (listenWS === sock) listenWS = null; teardownAudio(); setStatus("访客今日识别时长已用完"); return;}
+if (listenWS === sock) listenWS = null;
+teardownAudio();
+if (!wantListen) setStatus("");
+if (wantListen &&!listenClosing &&!ttsBusy &&!pttActive) {
+setStatus("👂 连接断了，正在重连…");
+setTimeout(() => { if (wantListen) startListening();}, 1000);
+}
+};
+sock.onerror = () => { try { sock.close();} catch (e) {}};
+}
+
+// 静默自动关收音（页面级计时）：连续 30 分钟没有识别结果就关（本地识别没额度顾虑，只防忘关时手机一直开着麦克风耗电）；计时在页面上，朗读/按住说话引起的连接重建不会把它归零
+setInterval(() => {
+if (wantListen &&!ttsBusy &&!pttActive && lastHeardAt && Date.now() - lastHeardAt > 1800000) {
+stopListeningAll();
+setStatus("30 分钟没听到说话，已自动关闭收音");
+}
+}, 30000);
+
+// 收音看门狗（2026-11-25 实测故障后加）：iOS 音频管线会假死——麦克风还占着、帧却不再产出
+// （服务器日志实测：整场会话共收 0.0 秒音频；另一场送了 10 秒后停住、诊断行随之停住）。
+// 每 2 秒体检：管线活着就必须有帧。没帧先唤醒 AudioContext + 只重建节点，还不行就关连接走自动重连整套重建；
+// 帧在流、环境里明明有声音、服务器却 90 秒没有任何回音，判连接假死，同样关掉重连。朗读/按住说话/收尾期间不介入。
+// 管线本该在却建不起来（重建抛错、procNode 为空）也归这里管：宽限 5 秒后整连重开，连续多次仍不行就关掉收音并报错，
+// 不许出现「界面显示在听、其实早死了」的静默假活（外部审核指出，原版 !procNode 直接跳过正好漏了这种）。
+setInterval(() => {
+if (!wantListen || ttsBusy || pttActive || listenClosing || !listenWS || listenWS.readyState!== 1) return;
+const now = Date.now();
+if (audioCtx && audioCtx.state !== "running") { try { audioCtx.resume();} catch (e) {}}
+if (!procNode) {
+if (now - lastFrameAt > 5000) {
+listenStrikes++;
+lastFrameAt = now;
+if (listenStrikes >= 4) {
+wantListen = false;
+updateListenBtn();
+teardownAudio();
+try { listenWS.close();} catch (e) {}
+showError("录音组件多次重建失败，已关闭收音，请重新打开试试");
+} else {
+try { listenWS.close();} catch (e) {} // 整连重开：重新取麦 + 重建管线
+}
+}
+return;
+}
+if (now - lastFrameAt > 5000) {
+listenStrikes++;
+if (listenStrikes === 1 && micStream && micStream.getTracks().some(t => t.readyState === "live")) {
+try { if (procNode) procNode.disconnect();} catch (e) {}
+try { if (srcNode) srcNode.disconnect();} catch (e) {}
+procNode = srcNode = null;
+try { buildListenNodes(listenWS);} catch (e) {}
+lastFrameAt = now; // 给重建后的管线一个观察期
+} else {
+listenStrikes = 0;
+lastSrvMsgAt = now;
+try { listenWS.close();} catch (e) {} // onclose 会自动重连：连接和管线整套重建
+}
+return;
+}
+listenStrikes = 0;
+if (now - lastSrvMsgAt > 90000 && now - lastLoudAt < 30000) {
+lastSrvMsgAt = now; // 先占位防重复触发，关连接走自动重连
+try { listenWS.close();} catch (e) {}
+}
+}, 2000);
+
+function suspendListening() {
+// 暂停当前会话（朗读/我方说话时用），保留 wantListen 意图；
+// 不立刻掐连接：等服务器把最后一段识别完发回来（它发 done 后页面自动关）
+const sock = listenWS;
+listenWS = null;
+listenClosing = true;
+teardownAudio();
+if (sock) {
+try { sock.send(JSON.stringify({ action: "stop"}));} catch (e) {}
+markDraining(sock);
+setTimeout(() => { try { sock.close();} catch (e) {}}, 30000);
+}
+}
+
+function stopListeningAll() {
+flushJaBuffer();
+wantListen = false;
+updateListenBtn();
+setStatus("⏳ 正在处理最后一段，译文马上出来…");
+hideLive();
+const sock = listenWS;
+listenClosing = true;
+teardownAudio();
+if (sock) {
+try { sock.send(JSON.stringify({ action: "stop"}));} catch (e) {}
+// 不掐连接：服务器处理完最后一段会发 done，页面收到就关；30 秒兜底强关
+markDraining(sock);
+setTimeout(() => { try { sock.close();} catch (e) {}}, 30000);
+if (listenWS === sock) listenWS = null;
+}
+}
+
+function updateListenBtn() {
+btnListen.textContent = wantListen? "👂 对方说话：开": "👂 对方说话：关";
+btnListen.classList.toggle("on", wantListen);
+syncWakeLock();
+}
+
+// 屏幕常亮（Wake Lock）：开收音时锁住屏幕不让它熄，切后台系统会自动释放、切回来自动重新点亮；
+// 关收音就释放，恢复手机自己的自动锁屏。不支持的老环境静默跳过（不影响收音本身）。
+let wakeLock = null;
+async function keepScreenOn() {
+try {
+if (!("wakeLock" in navigator) || wakeLock) return;
+wakeLock = await navigator.wakeLock.request("screen");
+wakeLock.addEventListener("release", () => { wakeLock = null;});
+} catch (e) {}
+}
+function letScreenOff() {
+try { if (wakeLock) wakeLock.release();} catch (e) {}
+wakeLock = null;
+}
+function syncWakeLock() { if (wantListen) keepScreenOn(); else letScreenOff();}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wantListen) keepScreenOn();});
+
+btnListen.onclick = () => {
+if (!wantListen) {
+wantListen = true;
+lastHeardAt = Date.now();
+updateListenBtn();
+startListening();
+} else {
+stopListeningAll();
+}
+};
+
+// ---------- iPhone 音频解锁：点按时恢复 AudioContext + 解锁朗读 ----------
+let ttsUnlocked = false;
+function unlockAudio() {
+primeAudio();
+if (audioCtx && audioCtx.state !== "running") { try { audioCtx.resume();} catch (e) {}}
+if (!ttsUnlocked && window.speechSynthesis) {
+try {
+const u = new SpeechSynthesisUtterance(" ");
+u.volume = 0;
+speechSynthesis.speak(u);
+ttsUnlocked = true;
+} catch (e) {}
+}
+}
+document.addEventListener("pointerdown", unlockAudio);
+
+// ---------- 我说中文：按住说话（走后端 /ws/asr 识别中文，不用浏览器自带识别） ----------
+let pttActive = false;
+let pttSock = null, pttStream = null, pttCtx = null, pttSrc = null, pttProc = null;
+let pttText = "";
+let pttLastInterim = ""; // 最后一条中间识别结果（定版没来时兜底）
+let pttGotError = false; // 本次按住期间服务器是否已明确报过错（没报过且没结果时，收尾要补一句提示）
+let pttStopTimer = null;
+let pttReleaseTimer = null; // 松手延迟停录（等尾音发完）
+let pttLastWatchRestart = 0; // 录音看门狗上次自动重启时间，防死循环重启
+let pttDoneResolve = null;
+let pttSeq = 0; // 按下代次：等麦克风/连接期间已松手的那次，回来直接作废，防麦克风和连接泄漏
+let pttOpened = false; // 本次按住说话的识别连接是否连通过（没连通 = 服务器不可达，不能报「没听清」）
+let pttPressedAt = 0, pttHoldMs = 0; // 按下时刻与实际按住时长：误触快放（按住不到 400ms）结束时不报「没听清」，安静收尾
+
+function pttTeardown() {
+try { if (pttProc) pttProc.disconnect();} catch (e) {}
+try { if (pttSrc) pttSrc.disconnect();} catch (e) {}
+try { if (pttStream) pttStream.getTracks().forEach(t => t.stop());} catch (e) {}
+pttProc = pttSrc = pttStream = null; // pttCtx 和收音的 audioCtx 一样全页共用一个、永不关闭：每按一次就新建又关闭，iOS 音频系统会被反复折腾到假死（录音组件卡住、看门狗反复重启就是这么来的）；暂停只断节点停麦，恢复时原地 resume
+}
+
+async function zhStart(e) {
+if (e) e.preventDefault();
+if (viewing) { setStatus("正在看历史，点顶部橙条回到当前对话"); return;}
+if (pttReleaseTimer) { clearTimeout(pttReleaseTimer); pttReleaseTimer = null; btnMine.textContent = "🔴 正在听…松开结束"; return;} // 松手延迟期内重新按下：停录取消，继续说
+if (pttStopTimer) { clearTimeout(pttStopTimer); pttStopTimer = null; return;} // 防抖宽限内重新按下：继续当前会话
+if (pttActive) return;
+const myStart = ++pttSeq;
+unlockAudio();
+if (listenWS) suspendListening();
+pttText = "";
+pttLastInterim = "";
+pttGotError = false;
+pttOpened = false;
+pttActive = true;
+if (e) { pttPressedAt = Date.now(); pttHoldMs = 0;} // 看门狗重启走 zhStart(null)，不重置计时，免得把真实按压误判成误触
+if (!pttCtx) { try { pttCtx = new (window.AudioContext || window.webkitAudioContext)();} catch (err) {}}
+if (pttCtx && pttCtx.state !== "running") { try { pttCtx.resume();} catch (err) {}} // 趁指针手势还在先建好/唤醒，等连接走完再建 iOS 可能让它保持暂停
+btnMine.textContent = "⏳ 准备中，变红再说话…";
+btnMine.classList.add("rec");
+showLive("…");
+try {
+pttStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+} catch (err) {
+pttActive = false;
+btnMine.textContent = "🎤 按住我说中文";
+btnMine.classList.remove("rec");
+hideLive();
+showError("麦克风打不开：" + micHint());
+if (wantListen &&!ttsBusy) startListening();
+return;
+}
+if (myStart!== pttSeq ||!pttActive) {
+// 等麦克风授权期间已经松手：刚拿到的麦克风立刻关掉，不许再往下开连接
+try { pttStream.getTracks().forEach(t => t.stop());} catch (e) {}
+pttStream = null;
+return;
+}
+// 先开录音、帧先缓存：连接建立前说的开头几个字不再被剪掉，连接一通立刻补发
+let sockRef = null;
+let pttPending = [];
+let pttLastFrameAt = 0; // 看门狗用：最后一帧音频到达时间
+let pttReadyShown = false;
+try {
+if (!pttCtx) pttCtx = new (window.AudioContext || window.webkitAudioContext)();
+if (pttCtx.state !== "running") { try { await pttCtx.resume();} catch (err) {}}
+if (myStart!== pttSeq ||!pttActive) { pttTeardown(); return;}
+const inRate = pttCtx.sampleRate;
+pttSrc = pttCtx.createMediaStreamSource(pttStream);
+pttProc = pttCtx.createScriptProcessor(4096, 1, 1);
+pttProc.onaudioprocess = ev => {
+pttLastFrameAt = Date.now();
+if (!pttReadyShown) { pttReadyShown = true; btnMine.textContent = "🔴 正在听…松开结束";}
+const f32 = ev.inputBuffer.getChannelData(0);
+const buf = floatTo16(downsample(f32, inRate, 16000)).buffer;
+if (sockRef && sockRef.readyState === 1) sockRef.send(buf);
+else if (pttPending.length < 400) pttPending.push(buf); // 连接迟迟建不起来时封顶（400 帧约 34 秒），防慢授权攒内存
+};
+pttSrc.connect(pttProc);
+pttProc.connect(pttCtx.destination);
+// 看门狗：iOS 切后台回来音频会话要一两秒才恢复，900ms 就判卡死会把正在苏醒的管线误杀——
+// 放宽到 2 秒判读；上下文没在 running 时先 resume 再宽限一次，还不行才重建管线
+const watchSeq = myStart;
+const armWatchdog = (delay, resumed) => setTimeout(() => {
+if (watchSeq!== pttSeq ||!pttActive) return;
+if (pttLastFrameAt && Date.now() - pttLastFrameAt <= 1500) return;
+if (!resumed && pttCtx && pttCtx.state!== "running") { try { pttCtx.resume();} catch (err) {} armWatchdog(1500, true); return;}
+if (Date.now() - pttLastWatchRestart < 10000) { showError("录音组件没反应：请关掉页面重新打开。"); return;}
+pttLastWatchRestart = Date.now();
+setStatus("录音组件卡住了，正在自动重启…"); // 自愈提示走状态栏，不往对话流里塞红气泡
+pttActive = false;
+pttTeardown();
+zhStart(null);
+}, delay);
+armWatchdog(2000, false);
+} catch (err) {
+pttActive = false;
+btnMine.textContent = "🎤 按住我说中文";
+btnMine.classList.remove("rec");
+hideLive();
+pttTeardown();
+showError("录音启动失败：" + err.message);
+if (wantListen &&!ttsBusy) startListening();
+return;
+}
+const proto = location.protocol === "https:"? "wss://": "ws://";
+const sock = new WebSocket(proto + location.host + "/ws/asr?code=" + encodeURIComponent(accCode));
+sockRef = sock;
+pttSock = sock;
+sock.binaryType = "arraybuffer";
+sock.onopen = () => {
+pttOpened = true;
+sock.send(JSON.stringify({ action: "start", lang: "zh", ptt: true}));
+for (const b of pttPending) sock.send(b); // 补发连接建立前缓存的开头音频
+pttPending = [];
+};
+sock.onmessage = ev => {
+let m;
+try { m = JSON.parse(ev.data);} catch (err) { return;}
+if (m.type === "interim") { pttLastInterim = m.text || ""; showLive(m.text || "…");}
+else if (m.type === "reset_text") { pttText = ""; pttLastInterim = ""; showLive("…");}
+else if (m.type === "final") { pttText += m.text; showLive(pttText);}
+else if (m.type === "error") { pttGotError = true; if (!(sock._holdMs && sock._holdMs < 400)) showError(m.message || "识别出错");} // 误触快放不弹错误（时长是本连接的，zhStop 时存的）
+else if (m.type === "done") { try { sock.close();} catch (err) {}}
+};
+sock.onclose = () => {
+if (pttSock === sock) pttSock = null;
+if (pttDoneResolve) { const r = pttDoneResolve; pttDoneResolve = null; r();}
+};
+}
+
+function zhStop(immediate) {
+if (!pttActive) return;
+if (immediate && !pttHoldMs && pttPressedAt) pttHoldMs = Date.now() - pttPressedAt; // pointercancel 路径没经过 pointerup，在这里补算按住时长
+if (immediate && pttReleaseTimer) { clearTimeout(pttReleaseTimer); pttReleaseTimer = null;}
+if (!immediate) {
+// pointercancel（系统手势/手指滑动）给 300ms 宽限，其间重新按下就取消关闭，防误触断录
+if (pttStopTimer) clearTimeout(pttStopTimer);
+pttStopTimer = setTimeout(() => { pttStopTimer = null; zhStop(true);}, 300);
+return;
+}
+pttSeq++; // 让还卡在 await 里的那次 zhStart 回来时自己作废
+pttActive = false;
+btnMine.textContent = "🎤 按住我说中文";
+btnMine.classList.remove("rec");
+const sock = pttSock;
+// 本次会话的判定抓进闭包：连点时下一次按压会改写全局量，旧会话的收尾若读全局，就会拿新会话的状态误判（误触抑制失效、假报断网）
+const holdMs = pttHoldMs, wasOpened = pttOpened;
+const misTap = holdMs > 0 && holdMs < 400; // 按住不到 400ms = 误触快放
+if (sock) sock._holdMs = holdMs; // 服务器的报错也按本会话时长决定弹不弹（见 onmessage）
+const finish = () => {
+if (!pttActive) { pttTeardown(); hideLive();} // 已有新一次按压在录：别拆它的管线、别藏它的实时框
+let t = pttText.trim();
+if (!t) t = (pttLastInterim || "").trim(); // 定版没等到：用最后一条中间结果，不报没听清
+pttText = "";
+pttLastInterim = "";
+if (t) handleHeard(t, "zh2ja"); // 翻译+朗读走队列，朗读结束时 speakJa 会恢复收音，不重复开连接
+else {
+if (misTap) { /* 误触快放：全程安静——不弹错误气泡、也不点断网横幅（横幅点亮后没有连接事件能关它，会一直挂到刷新）*/ }
+else if (!pttGotError) showError("没听清，请再按住说一次"); // 含「连接没来得及建起来」：那是握手慢、不是服务器断了；真断网自有房间连接点横幅，这里不假报
+if (wantListen &&!ttsBusy) startListening();
+}
+};
+const sendStopAndWait = () => {
+pttDoneResolve = finish;
+try { sock.send(JSON.stringify({ action: "stop"}));} catch (e) {}
+setTimeout(() => {
+if (pttDoneResolve) { pttDoneResolve = null; try { sock.close();} catch (e) {} finish();}
+}, 20000);
+};
+if (sock && sock.readyState === 1) {
+sendStopAndWait();
+} else if (sock && sock.readyState === 0 && !misTap) {
+// 连接还在建（4G/中继下握手要一两秒）：音频已缓存在 pttPending 里，等连上再走正常停止流程，别把真按压当断网杀掉
+const mySeq = pttSeq, t0 = Date.now();
+const iv = setInterval(() => {
+if (pttSeq!== mySeq) { clearInterval(iv); try { sock.close();} catch (e) {} return;} // 已经有新一次按压：旧连接悄悄关掉，别碰新会话
+if (sock.readyState === 1) { clearInterval(iv); sendStopAndWait();}
+else if (sock.readyState > 1 || Date.now() - t0 > 2500) { clearInterval(iv); try { sock.close();} catch (e) {} finish();}
+}, 100);
+} else {
+if (sock) { try { sock.close();} catch (e) {}} // 误触快放且还在连接中：直接关，安静收尾
+finish();
+}
+}
+btnMine.addEventListener("pointerdown", zhStart);
+btnMine.addEventListener("pointerup", () => {
+if (!pttActive) return;
+if (pttPressedAt) pttHoldMs = Date.now() - pttPressedAt;
+// 手指常比声带早抬 0.1~0.2 秒：延迟 250ms 再停，最后一个尾音才发得出去；延迟内重按会取消（见 zhStart）
+btnMine.textContent = "⏳ 识别中…";
+if (pttReleaseTimer) clearTimeout(pttReleaseTimer);
+pttReleaseTimer = setTimeout(() => { pttReleaseTimer = null; zhStop(true);}, 250);
+});
+btnMine.addEventListener("pointercancel", () => { if (pttReleaseTimer) { clearTimeout(pttReleaseTimer); pttReleaseTimer = null;} zhStop(false);});
+btnMine.addEventListener("contextmenu", e => e.preventDefault());
+if (!navigator.mediaDevices ||!navigator.mediaDevices.getUserMedia) {
+btnMine.disabled = true;
+btnMine.textContent = "🎤 此浏览器不支持录音";
+}
+
+// ---------- 打字发送 ----------
+async function send() {
+const text = textInput.value.trim();
+if (!text || viewing) return;
+textInput.value = "";
+enqueue(async () => {
+const translated = await doTranslate(text, direction);
+if (translated && direction === "zh2ja") await speakJa(translated);
+});
+}
+
+function setDir(d) {
+direction = d;
+document.getElementById("dirZh").classList.toggle("on", d === "zh2ja");
+document.getElementById("dirJa").classList.toggle("on", d === "ja2zh");
+textInput.placeholder = d === "zh2ja"? "也可以打字，输入中文…": "也可以打字，输入日语…";
+}
+
+document.getElementById("dirZh").onclick = () => setDir("zh2ja");
+document.getElementById("dirJa").onclick = () => setDir("ja2zh");
+document.getElementById("btnSend").onclick = send;
+textInput.addEventListener("keydown", e => { if (e.key === "Enter") send();});
+
+// ---------- 会话与历史 ----------
+// 按钮操作统一兜底：断网时 fetch/JSON 抛错会被浏览器静默吞掉，用户以为按钮坏了
+function uiTry(fn) {
+return async (...a) => {
+try { await fn(...a);}
+catch (e) { setOffline(true); showError("连不上家里的服务器，这步没完成，稍后再试（急用请先开手机翻译 App）。");}
+};
+}
+async function exitView() {
+viewing = false;
+textInput.disabled = false;
+setDir(direction); // 提示文字按当前方向，别写死中文
+document.getElementById("viewBar").style.display = "none";
+if (sessionId) await loadLines(sessionId);
+}
+document.getElementById("viewBar").onclick = uiTry(exitView);
+async function loadLines(sid) {
+[streamLegacy, streamGemini].forEach(s => s.querySelectorAll(".pair,.err,.live").forEach(e => e.remove()));
+liveDivLegacy = liveDivGemini = null;
+const r = await fetch("/api/history/" + sid, { headers: apiHeaders()});
+const data = await r.json();
+data.lines.forEach(l => {
+const p = panelForLine(l);
+addPair(l.source_text, l.translated_text, l.direction, l.id, p === "gemini" ? "Gemini" : undefined, p);
+});
+[["legacy", emptyHintLegacy], ["gemini", emptyHintGemini]].forEach(([p, h]) => {
+if (h) h.style.display = streamFor(p).querySelector(".pair") ? "none" : "block";
+});
+}
+
+// ---------- 多手机同步：同访问码的手机实时看到彼此的对话 ----------
+let roomWS = null;
+let roomPingTimer = null;
+let roomBlocked = false; // 访问码错误（4401）时停重连，防死循环
+let lastPongAt = 0; // 房间连接最后一次收到 pong 的时间：僵尸连接探活靠它（readyState 会说谎）
+function connectRoom() {
+if (roomBlocked) return;
+if (roomWS && roomWS.readyState < 2) return; // 已有连接在建立/使用中：防旧连接迟到的 onclose、探活、切前台等路径重复建连（同时开多条）
+try {
+const proto = location.protocol === "https:"? "wss://": "ws://";
+roomWS = new WebSocket(proto + location.host + "/ws/room?code=" + encodeURIComponent(accCode));
+const sock = roomWS; // 本条连接的身份：之后所有回调先验身份，已被取代的旧连接不许再驱动重连/横幅/计时器
+roomWS.onmessage = e => {
+if (sock !== roomWS) return;
+let m;
+try { m = JSON.parse(e.data);} catch (err) { return;}
+if (m.type === "pong") { lastPongAt = Date.now(); return;}
+if (m.type === "reset") {
+// 换会话（含别人删掉当前会话后服务器自动新建的）：无论是不是自己触发的都要跟上，防幽灵会话
+if (m.session_id !== sessionId) {
+sessionId = m.session_id;
+loadGeminiIds(sessionId);
+viewing = false;
+document.getElementById("viewBar").style.display = "none";
+textInput.disabled = false;
+loadLines(sessionId);
+}
+return;
+}
+if (m.origin && m.origin === clientId) return; // 自己发的不重复显示
+if (m.type === "line") {
+const l = m.line || {};
+if (viewing || l.session_id !== sessionId) return;
+if (l.id && document.querySelector('[data-line-id="' + l.id + '"]')) return;
+const p = panelForLine(l);
+addPair(l.source_text, l.translated_text, l.direction, l.id, p === "gemini" ? "Gemini" : undefined, p);
+} else if (m.type === "delete_line") {
+document.querySelectorAll('[data-line-id="' + m.line_id + '"]').forEach(el => el.remove());
+} else if (m.type === "delete_session") {
+if (m.session_id === sessionId) loadLines(sessionId);
+}
+};
+roomWS.onopen = async () => {
+if (sock !== roomWS) { try { sock.close();} catch (e) {} return;}
+setOffline(false);
+lastPongAt = Date.now();
+if (roomPingTimer) clearInterval(roomPingTimer);
+roomPingTimer = setInterval(() => {
+if (sock !== roomWS) return; // 计时器属于已被取代的旧连接：不发 ping、不判死刑（新连接的 onopen 会清掉这个计时器）
+if (sock.readyState === 1) { try { sock.send("ping");} catch (e) {}}
+// 页面在前台却 70 秒没收到 pong：连接已是僵尸（readyState 还报开着），立刻换新连接，不等旧连接关完
+if (document.visibilityState === "visible" && lastPongAt && Date.now() - lastPongAt > 70000) forceReconnectRoom();
+}, 25000);
+// 重连后核对当前会话：断线期间别的手机开了新会话/服务器重启，别留在旧会话里各说各的
+try {
+const r = await fetch("/api/session/current", { method: "POST", headers: apiHeaders()});
+const d = await r.json();
+if (!viewing && d.session_id && d.session_id !== sessionId) { sessionId = d.session_id; await loadLines(sessionId);}
+} catch (e) {}
+};
+roomWS.onclose = e => {
+if (sock !== roomWS) return; // 旧连接迟到的 onclose 不许碰新连接：不清它的计时器、不亮横幅、不再多建一条（外部审核指出的多连接级联）
+if (roomPingTimer) { clearInterval(roomPingTimer); roomPingTimer = null;}
+if (e && e.code === 4401) { roomBlocked = true; setOffline(false); showError("访问码错误，同步已停：点上方「访问码」改对后刷新页面。"); return;}
+setOffline(true);
+setTimeout(connectRoom, 3000);
+};
+} catch (e) {}
+}
+
+function forceReconnectRoom() {
+// 判死后不等旧连接关完：先把全局置空（旧连接随后触发的 onclose 会因身份不符被忽略），关掉旧的、立刻建新的。
+// iOS 上僵尸连接的 close 握手可能迟迟不回，干等 onclose 的期间既不亮横幅也不重连（外部审核指出）
+if (roomBlocked) return;
+const old = roomWS;
+roomWS = null;
+if (old) { try { old.close();} catch (e) {}}
+setOffline(true);
+connectRoom();
+}
+
+let roomProbing = false;
+function probeRoom() {
+// 切回前台时探活（2026-11-25 实测问题）：桌面版 App 被 iOS 冻结后恢复，连接常成僵尸——
+// readyState 还报开着、断联横幅也不亮，但消息根本过不去，只能彻底退出重开。
+// 这里发一个 ping，3 秒内没等到 pong 就关掉重连（onclose 会自动重连并重新同步会话）；
+// 房间连接和收音走同一条网络路，房间探活失败时收音连接多半也是僵尸，一并关掉让它自动重建。
+if (roomBlocked || roomProbing || !roomWS || roomWS.readyState!== 1) return;
+roomProbing = true;
+const t0 = Date.now();
+try { roomWS.send("ping");} catch (e) {}
+setTimeout(() => {
+roomProbing = false;
+if (lastPongAt < t0) {
+forceReconnectRoom();
+if (wantListen && listenWS) { try { listenWS.close();} catch (e) {}}
+}
+}, 3000);
+}
+window.addEventListener("pageshow", () => { if (document.visibilityState === "visible") probeRoom();});
+
+// DeepL 剩余字数显示在标题旁：免费版每月 50 万字，常开收音会把闲聊也翻进去，提前看到比月底突然降级强
+async function refreshUsage() {
+try {
+const r = await fetch("/api/usage", { headers: apiHeaders()});
+if (!r.ok) return;
+const d = await r.json();
+const el = document.getElementById("usage");
+if (!el) return;
+el.style.color = "#8e8e93";
+if (d.deepl && d.deepl.limit) {
+if (d.deepl.limit > 1e9) { el.textContent = "DeepL 本月 " + (d.deepl.count / 10000).toFixed(1) + " 万字"; return;} // Pro 版无上限：只显示已用
+const left = Math.max(0, d.deepl.limit - d.deepl.count);
+el.textContent = "DeepL 余 " + (left / 10000).toFixed(1) + " 万字";
+if (left < d.deepl.limit * 0.1) el.style.color = "#ff3b30";
+} else if (d.deepl_off) { el.textContent = "DeepL 暂停，用本地翻译"; el.style.color = "#ff9500";}
+else el.textContent = "";
+} catch (e) {}
+}
+setInterval(() => { if (document.visibilityState === "visible" && sessionId) refreshUsage();}, 600000);
+
+let initErrShown = false, initRetryMs = 5000, initPending = false; // 首屏连不上时页内重试（不 reload：页面本身也来自家里电脑，reload 只会变成浏览器报错页）
+// 切回前台或网络恢复时，立刻重试一次启动（之前失败过才会触发）
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && initPending) { initPending = false; init();}});
+window.addEventListener("online", () => { if (!sessionId) init();});
+let initListenersAdded = false;
+
+let initRunning = false; // 防定时重试、切回前台、网络恢复三处同时触发，叠出多个重试计时器
+async function init() {
+if (initRunning || sessionId) return;
+initRunning = true;
+try {
+const r = await fetch("/api/session/current", { method: "POST", headers: apiHeaders()});
+if (r.status === 401) {
+localStorage.removeItem("acc_code");
+alert("访问码错误，请重新输入");
+location.reload();
+return;
+}
+if (!r.ok) throw new Error("HTTP " + r.status);
+const data = await r.json();
+const sid = data.session_id;
+loadGeminiIds(sid);
+await loadLines(sid); // 历史拉成功才算启动成功：拉到一半断网时 sessionId 仍为空，重试照常进行
+sessionId = sid;
+initErrShown = false; initRetryMs = 5000; initPending = false;
+setOffline(false); setStatus("");
+document.querySelectorAll(".err").forEach(el => el.remove()); // 连上后清掉旧的「连不上」提示
+connectRoom();
+refreshUsage();
+if (initListenersAdded) return; // 重试成功时别重复挂监听
+initListenersAdded = true;
+document.addEventListener("visibilitychange", () => {
+if (document.visibilityState !== "visible") return;
+// 切回前台或换网回来：房间连接断了立刻重连，并重拉当前会话，补上后台漏掉的同步消息；
+// 连接表面还开着的改走探活——僵尸连接 readyState 说谎，光看状态查不出来
+if (!roomBlocked && (!roomWS || roomWS.readyState > 1)) forceReconnectRoom();
+else probeRoom();
+if (!viewing && sessionId) loadLines(sessionId);
+});
+} catch (e) {
+setOffline(true);
+setStatus("连接失败，正在自动重试…");
+if (!initErrShown || !document.querySelector(".err")) { initErrShown = true; showError("连不上家里的服务器（断网/断电）：请先用手机上的翻译 App。\n恢复后会自动连上，不用刷新。");} // 提示被拉历史时清掉了就补回来
+initRetryMs = Math.min(initRetryMs * 2, 60000); // 10 秒起，每次翻倍，最多 60 秒
+setTimeout(() => { if (sessionId) return; if (document.visibilityState === "visible") init(); else initPending = true;}, initRetryMs);
+} finally {
+initRunning = false;
+}
+}
+
+document.getElementById("btnNew").onclick = uiTry(async () => {
+const r = await fetch("/api/session/new", { method: "POST", headers: apiHeaders()});
+const data = await r.json();
+if (!r.ok || !data.session_id) throw new Error("HTTP " + r.status);
+sessionId = data.session_id;
+loadGeminiIds(sessionId); // 新会话：Gemini 行集合清掉，旧会话的 key 顺带清理
+viewing = false;
+document.getElementById("viewBar").style.display = "none";
+textInput.disabled = false;
+setDir(direction); // 提示文字按当前方向，别写死中文
+[streamLegacy, streamGemini].forEach(s => s.querySelectorAll(".pair,.err,.live").forEach(e => e.remove()));
+liveDivLegacy = liveDivGemini = null;
+if (emptyHintLegacy) emptyHintLegacy.style.display = "block";
+if (emptyHintGemini) emptyHintGemini.style.display = "block";
+});
+
+document.getElementById("btnCode").onclick = () => {
+const c = (prompt("设置访问码（和电脑 .env 里的 ACCESS_CODE 一致）", accCode) || "").trim();
+if (c && c !== accCode) {
+accCode = c;
+localStorage.setItem("acc_code", c);
+location.reload();
+}
+};
+
+const panel = document.getElementById("panel");
+document.getElementById("btnHistory").onclick = async () => {
+panel.classList.add("open");
+const box = document.getElementById("sessions");
+box.innerHTML = "";
+let data;
+try {
+const r = await fetch("/api/history", { headers: apiHeaders()});
+data = await r.json();
+if (!data.sessions) throw new Error("HTTP " + r.status);
+} catch (e) {
+setOffline(true);
+box.innerHTML = '<div class="hint">连不上家里的服务器，历史暂时打不开</div>';
+return;
+}
+if (!data.sessions.length) box.innerHTML = '<div class="hint">还没有历史记录</div>';
+data.sessions.forEach(s => {
+const div = document.createElement("div");
+div.className = "sess";
+const meta = document.createElement("div"); meta.className = "meta";
+meta.innerHTML = '<div class="t"></div><div class="p"></div>';
+meta.querySelector(".t").textContent = s.created_at.replace("T", " ") + " · " + s.cnt + " 条";
+meta.querySelector(".p").textContent = s.preview || "";
+meta.onclick = uiTry(async () => {
+panel.classList.remove("open");
+if (wantListen) { stopListeningAll(); setStatus("正在看历史，已先关掉对方收音");} // 查看模式下识别结果会被丢弃，先关收音防漏话
+viewing = true;
+document.getElementById("viewBar").style.display = "block";
+textInput.disabled = true;
+textInput.placeholder = "正在看历史，点开始新的";
+await loadLines(s.id);
+});
+const del = document.createElement("button"); del.textContent = "删除";
+del.onclick = uiTry(async () => {
+const wasCurrent = s.id === sessionId;
+const dr = await fetch("/api/history/" + s.id, { method: "DELETE", headers: apiHeaders()});
+if (!dr.ok) throw new Error("HTTP " + dr.status); // 没删成就别把这条从列表里拿掉
+div.remove();
+if (wasCurrent) {
+// 服务器已自动新建会话（并广播 reset 给其他手机）；本机也主动同步到新会话
+const r = await fetch("/api/session/current", { method: "POST", headers: apiHeaders()});
+const d = await r.json();
+sessionId = d.session_id;
+loadGeminiIds(sessionId);
+viewing = false;
+document.getElementById("viewBar").style.display = "none";
+textInput.disabled = false;
+panel.classList.remove("open");
+await loadLines(sessionId);
+}
+});
+div.appendChild(meta); div.appendChild(del);
+box.appendChild(div);
+});
+};
+document.getElementById("btnBack").onclick = () => panel.classList.remove("open"); // 只关历史列表面板；退出历史查看走顶部橙条（viewBar），别把两件事绑在一个按钮上
+
+document.querySelectorAll("#viewRow button").forEach(b => { b.onclick = () => setView(b.dataset.view); });
+setView(currentView);
+
+init();
+</script>
+
+
+</body></html>

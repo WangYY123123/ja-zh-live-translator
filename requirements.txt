@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+websockets
+requests
+pydantic
+# Optional, for the local Whisper fallback (needs an NVIDIA GPU for usable speed):
+faster-whisper
+# Optional, for Azure Speech backup ASR / TTS:
+azure-cognitiveservices-speech
+onnxruntime
+numpy
