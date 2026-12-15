@@ -1256,22 +1256,48 @@ async def ws_asr(ws: WebSocket):
         LOCAL_ASR_STATE["fails"] = 0  # 成功一次：退避清零
         return _clean_asr_text(text or "")
 
+    def _encode_upload_audio(pcm: bytes):
+        """PCM -> (mp3 字节, "mp3")；av 缺失/失败回退 (WAV 字节, "wav")。"""
+        try:
+            import av
+            import io as _io
+            buf = _io.BytesIO()
+            container = av.open(buf, mode="w", format="mp3")
+            stream = container.add_stream("libmp3lame", rate=16000)
+            stream.bit_rate = 32000
+            stream.layout = "mono"
+            frame = av.AudioFrame(format="s16", layout="mono", samples=len(pcm) // 2)
+            frame.sample_rate = 16000
+            frame.planes[0].update(pcm)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            for packet in stream.encode(None):
+                container.mux(packet)
+            container.close()
+            return buf.getvalue(), "mp3"
+        except Exception:
+            import io as _io
+            import wave as _wave
+            bio = _io.BytesIO()
+            with _wave.open(bio, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(pcm)
+            return bio.getvalue(), "wav"
+
     async def recognize_segment(pcm: bytes, engine: str = "bailian") -> str:
         """一整段 PCM 包成 WAV 走 HTTP 识别。engine="local" 走家里显卡的 Cohere Transcribe 2，默认百炼 qwen3-asr-flash。失败抛异常。"""
         if engine == "local":
             return await recognize_segment_local(pcm)
         pcm = await asyncio.to_thread(_amplify_pcm, pcm)
         import base64
-        import io
-        import wave
 
-        bio = io.BytesIO()
-        with wave.open(bio, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(16000)
-            w.writeframes(pcm)
-        data_url = "data:audio/wav;base64," + base64.b64encode(bio.getvalue()).decode()
+        # 上传前压成 mp3 32kbps（2026-12-15）：9 秒段 WAV+base64 约 380KB，走星链上行
+        # 发北京晚高峰屡屡写超时；mp3 约 48KB 小近十倍。台式机实测百炼收 mp3。
+        # av 不可用时回退 WAV，不影响识别。
+        audio_bytes, audio_fmt = await asyncio.to_thread(_encode_upload_audio, pcm)
+        data_url = f"data:audio/{audio_fmt};base64," + base64.b64encode(audio_bytes).decode()
 
         def _post(with_opts):
             body = {
@@ -1280,7 +1306,7 @@ async def ws_asr(ws: WebSocket):
                     {
                         "role": "user",
                         "content": [
-                            {"type": "input_audio", "input_audio": {"data": data_url, "format": "wav"}}
+                            {"type": "input_audio", "input_audio": {"data": data_url, "format": audio_fmt}}
                         ],
                     }
                 ],
