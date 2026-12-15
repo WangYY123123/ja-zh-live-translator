@@ -1287,22 +1287,18 @@ async def ws_asr(ws: WebSocket):
             }
             if with_opts:
                 body["asr_options"] = {"language": lang, "enable_itn": True}
-            # 上传/响应偶发抖动（写超时、连接中断）自动重试一次
-            last_err = None
-            for _ in range(2):
-                try:
-                    return requests.post(
-                        MT_URL,
-                        headers={
-                            "Authorization": f"Bearer {API_KEY}",
-                            "Content-Type": "application/json",
-                        },
-                        json=body,
-                        timeout=(5, 60),
-                    )
-                except (requests.Timeout, requests.ConnectionError) as e:
-                    last_err = e
-            raise last_err
+            # 快速失败（2026-12-15）：正常一段一两秒回，超时压到 20 秒且不重试——
+            # 此前 60 秒超时+重试一次，请求挂住时后面段按序排队积压十几秒到两分钟，
+            # 切 Azure 后积压连着涌出。判失败直接切 Azure，只影响这一段。
+            return requests.post(
+                MT_URL,
+                headers={
+                    "Authorization": f"Bearer {API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+                timeout=(5, 20),
+            )
 
         resp = await asyncio.to_thread(_post, True)
         if resp.status_code != 200:
