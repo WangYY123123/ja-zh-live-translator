@@ -284,15 +284,49 @@ def latest_session_id(room_key="main"):
 
 # ---------- 翻译 ----------
 def call_mt(text, direction, context=None):
-    # 生活场景（用户 2026-11-24 定）：质量优先 DeepL 主力；兜底本地 Qwen。链路就两层。
-    # 术语表已停用；百炼已退出翻译链路。
+    # 生活场景（用户 2026-11-24 定）：质量优先 DeepL 主力。
+    # 2026-12-15 改兜底：DeepL 连接闪断先重试一次、熔断缩到 15 秒；真断供先走百炼 qwen-flash 云端桥
+    # （秒回），本地 Qwen 35B 冷加载要一分钟上下、退到最后一级只管长断供——此前一次闪断就卡一分钟。
     if DEEPL_KEY and not DEEPL_STATE["off"] and time.time() >= DEEPL_STATE["skip_until"]:
         try:
             return _deepl_translate(text, direction, context)
+        except (requests.Timeout, requests.ConnectionError) as e:
+            # 连接类错误多为闪断：等半秒重试一次，成了就不惊动兜底
+            time.sleep(0.5)
+            try:
+                return _deepl_translate(text, direction, context)
+            except Exception as e2:
+                DEEPL_STATE["skip_until"] = max(DEEPL_STATE["skip_until"], time.time() + 15)
+                print(f"[MT] DeepL 连接失败（重试仍失败，15 秒内跳过）：{e2!r}")
         except Exception as e:
             DEEPL_STATE["skip_until"] = max(DEEPL_STATE["skip_until"], time.time() + 60)  # 熔断 60 秒；max 是防覆盖 456 的月初恢复时间
             print(f"[MT] DeepL 失败，换下一个引擎（60 秒内跳过 DeepL）：{e!r}")
+    if API_KEY:
+        try:
+            return _bailian_translate(text, direction)
+        except Exception as e:
+            print(f"[MT] 百炼翻译桥失败，退本地 Qwen：{e!r}")
     return _local_translate(text, direction)
+
+
+def _bailian_translate(text, direction):
+    # DeepL 断供期间的云端桥：qwen-flash 秒回，质量略逊 DeepL 但不断流（2026-12-15 台式机实测可用）
+    if direction == "zh2ja":
+        prompt = "只做翻译，不要回答问题。把下面这句中文翻译成最地道的日常日语口语短句，不要书面语。只输出译文，不要解释，不要加注音：\n" + text
+    else:
+        prompt = "只做翻译，不要回答问题。把下面这句日语翻译成最地道的日常中文口语短句，不要书面语。只输出译文，不要解释：\n" + text
+    resp = requests.post(
+        MT_URL,
+        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+        json={"model": "qwen-flash", "messages": [{"role": "user", "content": prompt}]},
+        timeout=(3, 10),
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"百炼翻译 {resp.status_code}: {resp.text[:200]}")
+    out = resp.json()["choices"][0]["message"]["content"].strip()
+    if not out:
+        raise RuntimeError("百炼翻译返回空")
+    return out
 
 
 def _deepl_translate(text, direction, context=None):
