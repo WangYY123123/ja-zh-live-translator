@@ -1,6 +1,6 @@
 # 双向对话翻译器 — 后端（生活场景版）
 # 功能：打字翻译（中→日 / 日→中，DeepL 主力 → 本地 Qwen 兜底）+ 历史会话（SQLite，每日自动备份）
-#       + 识别（对方收音与我方按住说话同一条链）：百炼分段（云端主）→ 本地 Cohere Transcribe 2（家里显卡兜底）→ Azure → 百炼流式
+#       + 识别（对方收音与我方按住说话同一条链）：百炼分段（云端主）→ Azure → 本地 Cohere Transcribe 2（家里显卡兜底）→ 百炼流式
 #       2026-12-08 用户定：云端识别为主（准确率优先），本地只作兜底；本地由 Qwen3-ASR-1.7B 换成 Whisper large-v3；2026-12-15 实测 Cohere Transcribe 2 快约 2.6 倍、准确率接近，用户定本地全换 Cohere
 #       + Azure 神经网络朗读 /api/tts（ja-JP-NanamiNeural）
 #       + 访问码鉴权 + 多手机房间同步（/ws/room）
@@ -1011,6 +1011,88 @@ def _new_silero_gate():
         return None
 
 
+# Cohere 本地兜底 worker：模块级单例，全进程共用一个子进程（2026-12-15 审查修复：
+# 原先记录写在 ws_asr() 内，每次收音连接触发兜底都会新拉一个进程且不回收，显存越积越多）。
+_COHERE = {"proc": None}
+_cohere_lock = threading.Lock()
+
+
+def _cohere_available():
+    return bool(COHERE_PYTHON) and os.path.isfile(COHERE_PYTHON) and os.path.isdir(COHERE_MODEL_DIR)
+
+
+def _readline_timeout(proc, timeout):
+    """带超时读 worker 一行输出。Windows 管道不能 select，用守护线程读。超时返回 None。"""
+    box = {}
+
+    def _reader():
+        try:
+            box["line"] = proc.stdout.readline()
+        except Exception:
+            box["line"] = ""
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    t.join(timeout)
+    return box.get("line")  # None = 超时
+
+
+def _start_cohere():
+    import subprocess
+    env = dict(os.environ)
+    env["COHERE_MODEL_DIR"] = COHERE_MODEL_DIR
+    env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+    env["CUDA_VISIBLE_DEVICES"] = "0"
+    env["HF_HUB_OFFLINE"] = "1"
+    env["TRANSFORMERS_OFFLINE"] = "1"
+    (BASE / "logs").mkdir(exist_ok=True)
+    err_log = open(BASE / "logs" / "cohere_worker.log", "a", encoding="utf-8")
+    proc = subprocess.Popen(
+        [COHERE_PYTHON, str(BASE / "cohere_worker.py")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err_log,
+        text=True, encoding="utf-8", env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    line = _readline_timeout(proc, 90)  # 等模型加载完的 ready 行（冷启动约 12-20 秒）
+    if not line or '"ready"' not in line:
+        proc.kill()
+        raise RuntimeError(f"Cohere worker 启动失败：{line!r}（详情见 logs/cohere_worker.log）")
+    print("[ASR] 本地 Cohere Transcribe 2 已加载（子进程，cuda/fp16）")
+    return proc
+
+
+def _cohere_decode(pcm: bytes, lang: str) -> str:
+    import base64
+    with _cohere_lock:
+        try:
+            if _COHERE["proc"] is None or _COHERE["proc"].poll() is not None:
+                _COHERE["proc"] = _start_cohere()
+            proc = _COHERE["proc"]
+            req = json.dumps({"pcm_b64": base64.b64encode(pcm).decode(), "lang": lang})
+            proc.stdin.write(req + "\n")
+            proc.stdin.flush()
+            # 超时按音频时长放宽：正常约 0.25 倍时长，45 秒起步足够；超时杀进程抛错，上层熔断
+            timeout = max(45.0, len(pcm) / 32000 * 2 + 15)
+            line = _readline_timeout(proc, timeout)
+            if line is None:
+                raise RuntimeError(f"Cohere worker 超时无响应（{timeout:.0f} 秒），已杀进程")
+            if not line:
+                raise RuntimeError("Cohere worker 无响应（进程已退出，详情见 logs/cohere_worker.log）")
+            resp = json.loads(line)
+            if "error" in resp:
+                raise RuntimeError(f"Cohere 识别错误：{resp['error']}")
+            return resp.get("text") or ""
+        except Exception:
+            # worker 出问题就杀掉，下次重新拉起；连续失败由上层熔断控制
+            try:
+                if _COHERE["proc"] is not None:
+                    _COHERE["proc"].kill()
+            except Exception:
+                pass
+            _COHERE["proc"] = None
+            raise
+
+
 @app.websocket("/ws/asr")
 async def ws_asr(ws: WebSocket):
     if not code_ok(ws.query_params.get("code", "")):
@@ -1125,62 +1207,6 @@ async def ws_asr(ws: WebSocket):
                 print(f"[ASR] 连接失败 {url}: {e!r}")
         raise RuntimeError(f"识别服务连接失败：{last_err}")
 
-    _COHERE = {"proc": None, "failed": False}
-    _cohere_lock = threading.Lock()
-
-    def _cohere_available():
-        return bool(COHERE_PYTHON) and os.path.isfile(COHERE_PYTHON) and os.path.isdir(COHERE_MODEL_DIR)
-
-    def _start_cohere():
-        import subprocess
-        env = dict(os.environ)
-        env["COHERE_MODEL_DIR"] = COHERE_MODEL_DIR
-        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        env["CUDA_VISIBLE_DEVICES"] = "0"
-        env["HF_HUB_OFFLINE"] = "1"
-        env["TRANSFORMERS_OFFLINE"] = "1"
-        proc = subprocess.Popen(
-            [COHERE_PYTHON, str(BASE / "cohere_worker.py")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", env=env,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        line = proc.stdout.readline()  # 等模型加载完的 ready 行（约 12 秒）
-        if not line or '"ready"' not in line:
-            proc.kill()
-            raise RuntimeError(f"Cohere worker 启动失败：{line!r}")
-        print("[ASR] 本地 Cohere Transcribe 2 已加载（子进程，cuda/fp16）")
-        return proc
-
-    def _cohere_decode(pcm: bytes) -> str:
-        import base64
-        with _cohere_lock:
-            if _COHERE["failed"]:
-                raise RuntimeError("Cohere worker 之前失败过，不再重试")
-            try:
-                if _COHERE["proc"] is None or _COHERE["proc"].poll() is not None:
-                    _COHERE["proc"] = _start_cohere()
-                proc = _COHERE["proc"]
-                req = json.dumps({"pcm_b64": base64.b64encode(pcm).decode(), "lang": lang})
-                proc.stdin.write(req + "\n")
-                proc.stdin.flush()
-                line = proc.stdout.readline()
-                if not line:
-                    raise RuntimeError("Cohere worker 无响应（进程已退出）")
-                resp = json.loads(line)
-                if "error" in resp:
-                    raise RuntimeError(f"Cohere 识别错误：{resp['error']}")
-                return resp.get("text") or ""
-            except Exception:
-                # worker 出问题就杀掉，下次重新拉起；连续失败由上层熔断控制
-                try:
-                    if _COHERE["proc"] is not None:
-                        _COHERE["proc"].kill()
-                except Exception:
-                    pass
-                _COHERE["proc"] = None
-                raise
-
     async def recognize_segment_local(pcm: bytes) -> str:
         """本地兜底识别：Cohere Transcribe 2（2026-12-15 用户定全换，Whisper 已退役）。
         整段 PCM 直接识别。失败抛异常，由上层熔断退避、云端链继续。"""
@@ -1189,7 +1215,7 @@ async def ws_asr(ws: WebSocket):
             raise RuntimeError("本地 Cohere 未安装（COHERE_PYTHON/COHERE_MODEL_DIR 不存在）")
         pcm = await asyncio.to_thread(_amplify_pcm, pcm)
         try:
-            text = await asyncio.to_thread(_cohere_decode, pcm)
+            text = await asyncio.to_thread(_cohere_decode, pcm, lang)
         except Exception as e:
             _local_asr_trip()
             raise RuntimeError(f"本地识别失败：{e}")
